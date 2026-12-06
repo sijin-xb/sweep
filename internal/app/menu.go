@@ -28,7 +28,7 @@ func MainMenu(o *output.Out) {
 		i, ok := p.Choose("sweep · 磁盘清理", []tui.Option{
 			{Label: "扫描占用", Hint: "只读，按类别列出可清理项"},
 			{Label: "清理缓存", Hint: "包缓存、语言缓存、编辑器缓存、构建产物"},
-			{Label: "清理旧构建", Hint: "扫描 ~/dev 下长期没动过的构建目录"},
+			{Label: "清理旧构建", Hint: "扫描开发目录下长期没动过的构建产物"},
 			{Label: "查找重复文件", Hint: "按内容哈希比对"},
 			{Label: "回滚移动记录", Hint: "按 manifest 倒序恢复"},
 			{Label: "退出"},
