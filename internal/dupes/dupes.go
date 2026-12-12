@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/sijin-xb/sweep/internal/fsutil"
@@ -60,28 +61,26 @@ type FileInfo struct {
 
 func Find(opts Options) []Group {
 	bySize := map[uint64][]string{}
-	_ = filepath.Walk(opts.Root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
+	var mu sync.Mutex
+	fsutil.WalkParallel(opts.Root, func(name string) bool {
+		return name == ".git" || name == "node_modules" || name == ".cache"
+	}, func(path string, d os.DirEntry) {
+		if d.Type()&os.ModeSymlink != 0 {
+			return
 		}
-		if info.IsDir() {
-			base := filepath.Base(path)
-			if base == ".git" || base == "node_modules" || base == ".cache" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !info.Mode().IsRegular() {
-			return nil
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return
 		}
 		if uint64(info.Size()) < opts.MinBytes {
-			return nil
+			return
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
-			return nil
+			return
 		}
+		mu.Lock()
 		bySize[uint64(info.Size())] = append(bySize[uint64(info.Size())], path)
-		return nil
+		mu.Unlock()
 	})
 
 	var groups []Group
@@ -89,10 +88,25 @@ func Find(opts Options) []Group {
 		if len(paths) < 2 {
 			continue
 		}
+		hashes := make([]string, len(paths))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for i, p := range paths {
+			wg.Add(1)
+			go func(i int, p string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if h, err := hashFile(p); err == nil {
+					hashes[i] = h
+				}
+			}(i, p)
+		}
+		wg.Wait()
 		byHash := map[string][]string{}
-		for _, p := range paths {
-			if h, err := hashFile(p); err == nil {
-				byHash[h] = append(byHash[h], p)
+		for i, p := range paths {
+			if hashes[i] != "" {
+				byHash[hashes[i]] = append(byHash[hashes[i]], p)
 			}
 		}
 		for h, files := range byHash {

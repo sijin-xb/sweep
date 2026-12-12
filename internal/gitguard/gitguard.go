@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type State struct {
@@ -49,16 +50,49 @@ func Inspect(path string) State {
 	if !ok {
 		return State{}
 	}
-	st := State{Repo: true}
-	if out, ok := git(repo, "status", "--porcelain"); ok {
-		st.Dirty = countLines(out)
+	return inspectRepo(repo)
+}
+
+var (
+	cacheMu sync.Mutex
+	cache   = map[string]State{}
+)
+
+func inspectRepo(repo string) State {
+	cacheMu.Lock()
+	if st, ok := cache[repo]; ok {
+		cacheMu.Unlock()
+		return st
 	}
-	if _, ok := git(repo, "rev-parse", "--abbrev-ref", "@{u}"); ok {
-		st.Upstream = true
-		if out, ok := git(repo, "rev-list", "--count", "@{u}..HEAD"); ok {
-			if n, err := strconv.Atoi(strings.TrimSpace(out)); err == nil {
-				st.Unpushed = n
+	cacheMu.Unlock()
+
+	st := inspectUncached(repo)
+
+	cacheMu.Lock()
+	cache[repo] = st
+	cacheMu.Unlock()
+	return st
+}
+
+func inspectUncached(repo string) State {
+	st := State{Repo: true}
+	out, ok := git(repo, "status", "--porcelain=v2", "--branch")
+	if !ok {
+		return st
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "# branch.ab "):
+			fields := strings.Fields(strings.TrimPrefix(line, "# branch.ab "))
+			if len(fields) == 2 && strings.HasPrefix(fields[0], "+") {
+				if n, err := strconv.Atoi(fields[0][1:]); err == nil {
+					st.Upstream = true
+					st.Unpushed = n
+				}
 			}
+		case line == "" || strings.HasPrefix(line, "#"):
+		default:
+			st.Dirty++
 		}
 	}
 	return st
@@ -85,16 +119,6 @@ func SafeToClean(path string) (bool, string) {
 		return false, unpushedText(st.Unpushed)
 	}
 	return true, "工作区干净"
-}
-
-func countLines(s string) int {
-	n := 0
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) != "" {
-			n++
-		}
-	}
-	return n
 }
 
 func dirtyText(n int) string {

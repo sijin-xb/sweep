@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/sijin-xb/sweep/internal/config"
@@ -70,11 +71,9 @@ func scanRoot(cfg config.Config, opts Options, root string) Result {
 	rootDepth := depth(root)
 	var res Result
 	truncated := map[string]bool{}
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
+	var found []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 		base := filepath.Base(path)
@@ -100,11 +99,25 @@ func scanRoot(cfg config.Config, opts Options, root string) Result {
 				return nil
 			}
 		}
-		safe, note := gitguard.SafeToClean(path)
-		size, _ := fsutil.DirSize(path)
-		res.Found = append(res.Found, Found{Path: path, Bytes: size, Safe: safe, Note: note})
+		found = append(found, path)
 		return filepath.SkipDir
 	})
+
+	res.Found = make([]Found, len(found))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i, p := range found {
+		wg.Add(1)
+		go func(i int, p string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			safe, note := gitguard.SafeToClean(p)
+			size, _ := fsutil.DirSize(p)
+			res.Found[i] = Found{Path: p, Bytes: size, Safe: safe, Note: note}
+		}(i, p)
+	}
+	wg.Wait()
 	for p := range truncated {
 		res.Truncated = append(res.Truncated, p)
 	}
@@ -125,7 +138,11 @@ func depth(path string) int {
 func newestMtime(path string) (time.Time, bool) {
 	var newest time.Time
 	found := false
-	_ = filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := d.Info()
 		if err != nil {
 			return nil
 		}

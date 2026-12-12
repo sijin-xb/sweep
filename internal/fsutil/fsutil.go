@@ -5,8 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -70,18 +73,53 @@ func DfUsed(path string) (uint64, error) {
 	return strconv.ParseUint(fields[0], 10, 64)
 }
 
-func DirSize(path string) (uint64, error) {
-	var total uint64
-	err := filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
+// WalkParallel traverses root depth-first, descending into subdirectories
+// concurrently. visit is called for non-directory entries; skipDir prunes a
+// directory by name. Symlinks are reported as entries, not followed.
+func WalkParallel(root string, skipDir func(name string) bool, visit func(path string, d os.DirEntry)) {
+	sem := make(chan struct{}, runtime.NumCPU())
+	var wg sync.WaitGroup
+	var walk func(string)
+	walk = func(p string) {
+		ents, err := os.ReadDir(p)
 		if err != nil {
-			return nil
+			return
 		}
-		if info.Mode().IsRegular() {
-			total += uint64(info.Size())
+		for _, e := range ents {
+			if e.IsDir() {
+				if skipDir != nil && skipDir(e.Name()) {
+					continue
+				}
+				child := filepath.Join(p, e.Name())
+				wg.Add(1)
+				select {
+				case sem <- struct{}{}:
+					go func(q string) {
+						defer wg.Done()
+						defer func() { <-sem }()
+						walk(q)
+					}(child)
+				default:
+					walk(child)
+					wg.Done()
+				}
+				continue
+			}
+			visit(filepath.Join(p, e.Name()), e)
 		}
-		return nil
+	}
+	walk(root)
+	wg.Wait()
+}
+
+func DirSize(path string) (uint64, error) {
+	var total atomic.Uint64
+	WalkParallel(path, nil, func(_ string, d os.DirEntry) {
+		if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
+			total.Add(uint64(fi.Size()))
+		}
 	})
-	return total, err
+	return total.Load(), nil
 }
 
 func TrashDir() string {

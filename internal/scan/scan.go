@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	"github.com/sijin-xb/sweep/internal/config"
 	"github.com/sijin-xb/sweep/internal/fsutil"
@@ -33,21 +34,64 @@ func ScanWith(cfg config.Config, opts Options) Result {
 	var res Result
 	items := &res.Items
 
-	for _, raw := range cfg.Categories.PackageCache {
-		pushDir(cfg, items, "package-cache", raw, "low", "remove")
+	type cacheHit struct {
+		category, raw, risk, action string
+		path                        string
+		bytes                       uint64
 	}
-	for _, raw := range cfg.Categories.LanguageCache {
-		pushDir(cfg, items, "language-cache", raw, "low", "remove")
-	}
-	for _, raw := range cfg.Categories.EditorCache {
-		pushDir(cfg, items, "editor-cache", raw, "low", "remove")
-	}
-	for _, raw := range cfg.Categories.OldVersions {
-		pushDir(cfg, items, "old-versions", raw, "medium", "review")
+	var cacheJobs []cacheHit
+	for _, c := range []struct {
+		category, risk, action string
+		dirs                   []string
+	}{
+		{"package-cache", "low", "remove", cfg.Categories.PackageCache},
+		{"language-cache", "low", "remove", cfg.Categories.LanguageCache},
+		{"editor-cache", "low", "remove", cfg.Categories.EditorCache},
+		{"old-versions", "medium", "review", cfg.Categories.OldVersions},
+	} {
+		for _, raw := range c.dirs {
+			p := cfg.Expand(raw)
+			fi, err := os.Stat(p)
+			if err != nil || !fi.IsDir() {
+				continue
+			}
+			if protect.IsProtected(p) || cfg.IsWhitelisted(p) || cfg.IsExtraProtected(p) {
+				continue
+			}
+			cacheJobs = append(cacheJobs, cacheHit{c.category, raw, c.risk, c.action, p, 0})
+		}
 	}
 
-	for _, root := range buildRoots(cfg) {
+	cacheSizes := make([]uint64, len(cacheJobs))
+	var cacheWg sync.WaitGroup
+	for i, job := range cacheJobs {
+		cacheWg.Add(1)
+		go func(i int, p string) {
+			defer cacheWg.Done()
+			size, _ := fsutil.DirSize(p)
+			cacheSizes[i] = size
+		}(i, job.path)
+	}
+
+	rootsCh := make(chan []string, 1)
+	go func() { rootsCh <- buildRoots(cfg) }()
+
+	for _, root := range <-rootsCh {
 		findBuildDirs(cfg, items, &res, root, opts.MaxDepth)
+	}
+	cacheWg.Wait()
+
+	for i, job := range cacheJobs {
+		if cacheSizes[i] == 0 {
+			continue
+		}
+		*items = append(*items, config.Item{
+			Category: job.category,
+			Path:     job.path,
+			Bytes:    cacheSizes[i],
+			Risk:     job.risk,
+			Action:   job.action,
+		})
 	}
 
 	if n := fsutil.TrashSize(); n > 0 {
@@ -103,19 +147,16 @@ func findBuildDirs(cfg config.Config, items *[]config.Item, res *Result, root st
 	names := cfg.Categories.BuildArtifacts
 	rootDepth := depth(root)
 	truncated := map[string]bool{}
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
+	var found []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 		base := filepath.Base(path)
 		if path != root && (base == ".git" || base == ".local" || base == ".cargo" || base == ".rustup" || base == ".npm-global" || base == "go") {
 			return filepath.SkipDir
 		}
-		d := depth(path) - rootDepth
-		if d > maxDepth {
+		if depth(path)-rootDepth > maxDepth {
 			truncated[path] = true
 			return filepath.SkipDir
 		}
@@ -128,24 +169,39 @@ func findBuildDirs(cfg config.Config, items *[]config.Item, res *Result, root st
 		if hasBuildAncestor(path, root, names) {
 			return filepath.SkipDir
 		}
-		safe, why := gitguard.SafeToClean(path)
-		size, _ := fsutil.DirSize(path)
-		action := "remove"
-		risk := "low"
-		if !safe {
-			action = "skip"
-			risk = "high"
-		}
-		*items = append(*items, config.Item{
-			Category: "build-artifacts",
-			Path:     path,
-			Bytes:    size,
-			Risk:     risk,
-			Action:   action,
-			Note:     why,
-		})
+		found = append(found, path)
 		return filepath.SkipDir
 	})
+
+	entries := make([]config.Item, len(found))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i, p := range found {
+		wg.Add(1)
+		go func(i int, p string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			safe, why := gitguard.SafeToClean(p)
+			size, _ := fsutil.DirSize(p)
+			action := "remove"
+			risk := "low"
+			if !safe {
+				action = "skip"
+				risk = "high"
+			}
+			entries[i] = config.Item{
+				Category: "build-artifacts",
+				Path:     p,
+				Bytes:    size,
+				Risk:     risk,
+				Action:   action,
+				Note:     why,
+			}
+		}(i, p)
+	}
+	wg.Wait()
+	*items = append(*items, entries...)
 	for p := range truncated {
 		res.Truncated = append(res.Truncated, p)
 	}
@@ -198,28 +254,6 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func pushDir(cfg config.Config, items *[]config.Item, category, raw, risk, action string) {
-	p := cfg.Expand(raw)
-	fi, err := os.Stat(p)
-	if err != nil || !fi.IsDir() {
-		return
-	}
-	if protect.IsProtected(p) || cfg.IsWhitelisted(p) || cfg.IsExtraProtected(p) {
-		return
-	}
-	size, _ := fsutil.DirSize(p)
-	if size == 0 {
-		return
-	}
-	*items = append(*items, config.Item{
-		Category: category,
-		Path:     p,
-		Bytes:    size,
-		Risk:     risk,
-		Action:   action,
-	})
 }
 
 func PrintItems(o *output.Out, items []config.Item) {
