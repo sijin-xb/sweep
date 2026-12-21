@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf8"
+	"unicode"
 	"unsafe"
 )
 
@@ -70,15 +70,46 @@ func Expand(raw string) string {
 	return raw
 }
 
+// DisplayWidth returns the terminal cell width of s: CJK and fullwidth
+// runes count as two cells, combining marks as zero.
+func DisplayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch {
+		case r == 0:
+		case r < 0x20 || (r >= 0x7f && r < 0xa0):
+		case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || r == 0x200B || r == 0xFEFF:
+		case isWide(r):
+			w += 2
+		default:
+			w++
+		}
+	}
+	return w
+}
+
+func isWide(r rune) bool {
+	return r >= 0x1100 && (r <= 0x115F ||
+		r == 0x2329 || r == 0x232A ||
+		(r >= 0x2E80 && r <= 0xA4CF && r != 0x303F) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE30 && r <= 0xFE6F) ||
+		(r >= 0xFF00 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x20000 && r <= 0x3FFFD))
+}
+
 func Table(headers []string, rows [][]string) string {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = utf8.RuneCountInString(h)
+		widths[i] = DisplayWidth(h)
 	}
 	for _, r := range rows {
 		for i, c := range r {
 			if i < len(widths) {
-				if n := utf8.RuneCountInString(c); n > widths[i] {
+				if n := DisplayWidth(c); n > widths[i] {
 					widths[i] = n
 				}
 			}
@@ -88,7 +119,7 @@ func Table(headers []string, rows [][]string) string {
 	writeRow := func(cells []string) {
 		for i, c := range cells {
 			b.WriteString(c)
-			pad := widths[i] - utf8.RuneCountInString(c)
+			pad := widths[i] - DisplayWidth(c)
 			if pad > 0 {
 				b.WriteString(strings.Repeat(" ", pad))
 			}

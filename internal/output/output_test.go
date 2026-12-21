@@ -50,3 +50,19 @@ func TestNoColorWhenRequested(t *testing.T) {
 		t.Fatal("no-color output must be plain")
 	}
 }
+
+func TestTableAlignmentWideRunes(t *testing.T) {
+	got := Table([]string{"类别", "路径"}, [][]string{{"缓存", "~/x"}, {"build-artifacts", "~/y"}})
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	// “类别”(4 cells) 列宽取 build-artifacts 的 15；第二列从同一列开始。
+	idx0 := strings.Index(lines[2], "缓存")
+	idx1 := strings.Index(lines[3], "build-artifacts")
+	if idx0 != 0 || idx1 != 0 {
+		t.Fatalf("first column should start at 0: %q / %q", lines[2], lines[3])
+	}
+	c2 := DisplayWidth(lines[2][:strings.Index(lines[2], "~/x")])
+	c3 := DisplayWidth(lines[3][:strings.Index(lines[3], "~/y")])
+	if c2 != c3 {
+		t.Fatalf("second column misaligned (%d vs %d):\n%s", c2, c3, got)
+	}
+}

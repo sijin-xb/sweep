@@ -43,3 +43,19 @@ func TestOutsideHomeProtected(t *testing.T) {
 		t.Fatal("path outside home should be refused")
 	}
 }
+
+func TestSystemAllowedPath(t *testing.T) {
+	withHome(t)
+	if err := Check("/var/cache/pacman/pkg"); err != nil {
+		t.Fatalf("pacman cache should be allowed: %v", err)
+	}
+	if err := Check("/var/cache/pacman/pkg/foo.pkg.tar.zst"); err != nil {
+		t.Fatalf("pacman cache child should be allowed: %v", err)
+	}
+	if err := Check("/var/cache/pacman"); err == nil {
+		t.Fatal("parent of pacman cache must stay refused")
+	}
+	if err := Check("/var/cache/other"); err == nil {
+		t.Fatal("unrelated system cache must stay refused")
+	}
+}

@@ -172,17 +172,19 @@ func MoveToTrash(path string) (string, error) {
 }
 
 func EmptyTrash() error {
+	var firstErr error
 	if Which("gio") {
 		cmd := exec.Command("gio", "trash", "--empty")
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return nil
-		}
-		if !isUnsupportedMount(string(out)) {
-			return &execError{msg: strings.TrimSpace(string(out)), err: err}
+		if err != nil && !isUnsupportedMount(string(out)) {
+			firstErr = &execError{msg: strings.TrimSpace(string(out)), err: err}
 		}
 	}
-	return os.RemoveAll(LocalTrashDir())
+	// sweep 自己的本地回收目录不经 gio，始终单独清空。
+	if err := os.RemoveAll(LocalTrashDir()); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 func isUnsupportedMount(msg string) bool {

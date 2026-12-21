@@ -93,3 +93,26 @@ func TestNotARepoIsSafe(t *testing.T) {
 		t.Fatal("non-repo build dir should be safe")
 	}
 }
+
+func TestIgnoredBuildDirIsSafeInDirtyRepo(t *testing.T) {
+	dir := t.TempDir()
+	gitInit(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := filepath.Join(dir, "build")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "out"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 工作区脏（有未跟踪源码），但 build/ 被 .gitignore 忽略，应允许清理。
+	safe, why := SafeToClean(build)
+	if !safe {
+		t.Fatalf("ignored build dir should be safe, got %q", why)
+	}
+}

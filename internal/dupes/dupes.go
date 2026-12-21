@@ -3,6 +3,7 @@ package dupes
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -46,6 +47,7 @@ type Options struct {
 	Apply    bool
 	Keep     KeepRule
 	NoFooter bool
+	JSON     bool
 }
 
 type Group struct {
@@ -60,11 +62,15 @@ type FileInfo struct {
 }
 
 func Find(opts Options) []Group {
+	homePrefix := protect.Home() + string(filepath.Separator)
 	bySize := map[uint64][]string{}
 	var mu sync.Mutex
 	fsutil.WalkParallel(opts.Root, func(name string) bool {
-		return name == ".git" || name == "node_modules" || name == ".cache"
+		return name == ".git" || name == "node_modules" || name == ".cache" || name == "Trash"
 	}, func(path string, d os.DirEntry) {
+		if strings.HasPrefix(path, homePrefix) && protect.IsProtected(path) {
+			return
+		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return
 		}
@@ -182,9 +188,34 @@ func ChooseKeeper(files []FileInfo, rule KeepRule) (int, bool) {
 	return best, true
 }
 
+type jsonGroup struct {
+	Hash  string   `json:"hash"`
+	Size  uint64   `json:"size"`
+	Files []string `json:"files"`
+	Keep  string   `json:"keep,omitempty"`
+}
+
 func Execute(opts Options, o *output.Out) uint64 {
 	home := protect.Home()
 	groups := Find(opts)
+	if opts.JSON {
+		out := make([]jsonGroup, 0, len(groups))
+		for _, g := range groups {
+			files := make([]string, len(g.Files))
+			for i, f := range g.Files {
+				files[i] = f.Path
+			}
+			jg := jsonGroup{Hash: g.Hash, Size: g.Size, Files: files}
+			if idx, ok := ChooseKeeper(g.Files, opts.Keep); ok {
+				jg.Keep = files[idx]
+			}
+			out = append(out, jg)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return 0
+	}
 	var est uint64
 	for _, g := range groups {
 		est += g.Size * uint64(len(g.Files)-1)
@@ -211,10 +242,14 @@ func Execute(opts Options, o *output.Out) uint64 {
 		if !hasKeep {
 			keepIdx = 0
 		}
+		keepLabel := o.Green("保留")
+		if !hasKeep {
+			keepLabel = o.Green("保留") + o.Dim("（未指定 --keep，仅示意）")
+		}
 		for i, f := range g.Files {
 			display := output.Shorten(f.Path, home)
 			if i == keepIdx {
-				fmt.Printf("  %s  %s\n", o.Green("保留"), display)
+				fmt.Printf("  %s  %s\n", keepLabel, display)
 				continue
 			}
 			if !willDelete {

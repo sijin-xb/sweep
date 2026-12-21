@@ -98,11 +98,27 @@ func inspectUncached(repo string) State {
 	return st
 }
 
+// ignored reports whether the repository itself declares path disposable via
+// .gitignore. Ignored build output cannot contain tracked work, so a dirty
+// working tree elsewhere in the repo must not block removing it.
+func ignored(repo, path string) bool {
+	rel, err := filepath.Rel(repo, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	_, ok := git(repo, "check-ignore", "-q", rel)
+	return ok
+}
+
 func SafeToClean(path string) (bool, string) {
-	st := Inspect(path)
-	if !st.Repo {
+	repo, ok := Root(path)
+	if !ok {
 		return true, "非 git 仓库"
 	}
+	if ignored(repo, path) {
+		return true, "构建产物已被 .gitignore 忽略"
+	}
+	st := inspectRepo(repo)
 	if !st.Upstream {
 		if st.Dirty > 0 {
 			return false, dirtyText(st.Dirty) + "，且无 upstream"

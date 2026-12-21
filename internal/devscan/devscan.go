@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sijin-xb/sweep/internal/builddir"
 	"github.com/sijin-xb/sweep/internal/config"
 	"github.com/sijin-xb/sweep/internal/fsutil"
 	"github.com/sijin-xb/sweep/internal/gitguard"
@@ -68,7 +69,7 @@ func (o Options) roots() []string {
 func scanRoot(cfg config.Config, opts Options, root string) Result {
 	names := cfg.Categories.BuildArtifacts
 	now := time.Now()
-	rootDepth := depth(root)
+	rootDepth := builddir.Depth(root)
 	var res Result
 	truncated := map[string]bool{}
 	var found []string
@@ -80,17 +81,17 @@ func scanRoot(cfg config.Config, opts Options, root string) Result {
 		if path != root && (base == ".git" || base == ".local") {
 			return filepath.SkipDir
 		}
-		if depth(path)-rootDepth > opts.MaxDepth {
+		if builddir.Depth(path)-rootDepth > opts.MaxDepth {
 			truncated[path] = true
 			return filepath.SkipDir
 		}
-		if !contains(names, base) {
+		if !builddir.Contains(names, base) {
 			return nil
 		}
 		if protect.IsProtected(path) || cfg.IsWhitelisted(path) || cfg.IsExtraProtected(path) {
 			return filepath.SkipDir
 		}
-		if hasBuildAncestor(path, root, names) {
+		if builddir.HasBuildAncestor(path, root, names) {
 			return filepath.SkipDir
 		}
 		if opts.HasOlderThan {
@@ -123,16 +124,6 @@ func scanRoot(cfg config.Config, opts Options, root string) Result {
 	}
 	sort.Strings(res.Truncated)
 	return res
-}
-
-func depth(path string) int {
-	n := 0
-	for _, c := range path {
-		if c == filepath.Separator {
-			n++
-		}
-	}
-	return n
 }
 
 func newestMtime(path string) (time.Time, bool) {
@@ -226,42 +217,4 @@ func ParseAge(raw string) (time.Duration, error) {
 		return 0, fmt.Errorf("时长单位不对：%s（用 d/w/m/y）", raw)
 	}
 	return time.Duration(days) * 24 * time.Hour, nil
-}
-
-func hasBuildAncestor(path, root string, names []string) bool {
-	cur := filepath.Dir(path)
-	for {
-		if cur == root || !isUnder(cur, root) {
-			return false
-		}
-		if contains(names, filepath.Base(cur)) {
-			return true
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return false
-		}
-		cur = parent
-	}
-}
-
-func isUnder(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !startsWithDotDot(rel)
-}
-
-func startsWithDotDot(rel string) bool {
-	return len(rel) >= 2 && rel[0] == '.' && rel[1] == '.'
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }

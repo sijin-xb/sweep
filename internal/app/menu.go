@@ -27,7 +27,7 @@ func MainMenu(o *output.Out) {
 	for {
 		i, ok := p.Choose("sweep · 磁盘清理", []tui.Option{
 			{Label: "扫描占用", Hint: "只读，按类别列出可清理项"},
-			{Label: "清理缓存", Hint: "包缓存、语言缓存、编辑器缓存、构建产物"},
+			{Label: "清理缓存", Hint: "包缓存、语言缓存、编辑器缓存、构建产物、系统维护"},
 			{Label: "清理旧构建", Hint: "扫描开发目录下长期没动过的构建产物"},
 			{Label: "查找重复文件", Hint: "按内容哈希比对"},
 			{Label: "回滚移动记录", Hint: "按 manifest 倒序恢复"},
@@ -53,6 +53,7 @@ func MainMenu(o *output.Out) {
 
 func runScan(cfg config.Config, o *output.Out) {
 	res := scan.ScanWith(cfg, scan.Options{MaxDepth: 8})
+	res.Items = withSystem(res.Items, false)
 	scan.PrintItems(o, res.Items)
 	scan.PrintTruncated(o, res.Truncated, 8)
 	scan.Hints(o, protect.Home())
@@ -60,14 +61,14 @@ func runScan(cfg config.Config, o *output.Out) {
 
 func CleanMenu(cfg config.Config, o *output.Out) {
 	p := tui.New(os.Stdin, os.Stdout)
-	items := scan.Scan(cfg)
+	items := withSystem(scan.Scan(cfg), false)
 	if len(items) == 0 {
 		fmt.Println("没有可清理项")
 		return
 	}
 
 	strategy, ok := p.Choose("选择清理策略", []tui.Option{
-		{Label: "缓存和构建产物", Hint: fmt.Sprintf("可直接清理 %s", output.Human(cleanableBytes(items)))},
+		{Label: "缓存和构建产物", Hint: fmt.Sprintf("可直接清理 %s（含系统项）", output.Human(cleanableBytes(items)))},
 		{Label: "只清缓存", Hint: "包管理器、工具链、编辑器缓存，不动项目目录"},
 		{Label: "只清构建产物", Hint: "target、node_modules 等，删了能重建"},
 		{Label: "按类别挑选"},
@@ -84,6 +85,7 @@ func CleanMenu(cfg config.Config, o *output.Out) {
 	case 1:
 		chosen = filterCategory(items, map[string]bool{
 			"package-cache": true, "language-cache": true, "editor-cache": true,
+			"system-package-cache": true, "system-maintenance": true,
 		})
 	case 2:
 		chosen = filterCategory(items, map[string]bool{"build-artifacts": true})
@@ -111,15 +113,22 @@ func CleanMenu(cfg config.Config, o *output.Out) {
 		fmt.Println("该策略下没有可清理项")
 		return
 	}
-	clean.Preview(cfg, chosen, o)
+	homeItems, sysItems := splitItems(chosen)
+	clean.Preview(cfg, homeItems, o)
+	systemPreview(o, sysItems, false)
 	if !p.Confirm("执行清理？") {
 		fmt.Println("已取消，未改动任何文件")
 		return
 	}
-	rep := clean.Execute(cfg, chosen, true, o)
-	recordClean(chosen)
+	rep := clean.Execute(cfg, homeItems, true, o)
+	recordClean(rep.Done)
 	if err := manifest.RecordMoves(rep.LocalTrash); err != nil {
 		fmt.Fprintln(os.Stderr, "写入 manifest 失败："+err.Error())
+	}
+	if len(sysItems) > 0 {
+		if err := systemApply(sysItems, false, o); err != nil {
+			fmt.Println(o.Red("错误：") + err.Error())
+		}
 	}
 	if rep.Trashed > 0 && fsutil.TrashSize() > 0 {
 		if p.Confirm("清空回收站？") {
@@ -269,6 +278,10 @@ func categoryLabel(name string) string {
 		return "旧版本安装包"
 	case "trash":
 		return "回收站"
+	case "system-package-cache":
+		return "系统包缓存"
+	case "aur-build-cache":
+		return "AUR 构建目录"
 	default:
 		return name
 	}
@@ -316,9 +329,6 @@ func recordClean(items []config.Item) {
 		Bytes uint64
 	}
 	for _, it := range items {
-		if it.Action == "skip" || it.Action == "review" || it.Action == "empty-manually" {
-			continue
-		}
 		rows = append(rows, struct {
 			Path  string
 			Bytes uint64

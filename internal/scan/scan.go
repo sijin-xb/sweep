@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/sijin-xb/sweep/internal/builddir"
 	"github.com/sijin-xb/sweep/internal/config"
 	"github.com/sijin-xb/sweep/internal/fsutil"
 	"github.com/sijin-xb/sweep/internal/gitguard"
@@ -21,6 +22,15 @@ type Options struct {
 type Result struct {
 	Items     []config.Item
 	Truncated []string
+}
+
+// Categories returns the built-in category names accepted by clean --category.
+func Categories() []string {
+	return []string{"package-cache", "language-cache", "editor-cache", "build-artifacts", "old-versions", "trash"}
+}
+
+func ValidCategory(name string) bool {
+	return builddir.Contains(Categories(), name)
 }
 
 func Scan(cfg config.Config) []config.Item {
@@ -145,7 +155,7 @@ func buildRoots(cfg config.Config) []string {
 
 func findBuildDirs(cfg config.Config, items *[]config.Item, res *Result, root string, maxDepth int) {
 	names := cfg.Categories.BuildArtifacts
-	rootDepth := depth(root)
+	rootDepth := builddir.Depth(root)
 	truncated := map[string]bool{}
 	var found []string
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -156,17 +166,17 @@ func findBuildDirs(cfg config.Config, items *[]config.Item, res *Result, root st
 		if path != root && (base == ".git" || base == ".local" || base == ".cargo" || base == ".rustup" || base == ".npm-global" || base == "go") {
 			return filepath.SkipDir
 		}
-		if depth(path)-rootDepth > maxDepth {
+		if builddir.Depth(path)-rootDepth > maxDepth {
 			truncated[path] = true
 			return filepath.SkipDir
 		}
-		if !contains(names, base) {
+		if !builddir.Contains(names, base) {
 			return nil
 		}
 		if protect.IsProtected(path) || cfg.IsWhitelisted(path) || cfg.IsExtraProtected(path) {
 			return filepath.SkipDir
 		}
-		if hasBuildAncestor(path, root, names) {
+		if builddir.HasBuildAncestor(path, root, names) {
 			return filepath.SkipDir
 		}
 		found = append(found, path)
@@ -206,54 +216,6 @@ func findBuildDirs(cfg config.Config, items *[]config.Item, res *Result, root st
 		res.Truncated = append(res.Truncated, p)
 	}
 	sort.Strings(res.Truncated)
-}
-
-func depth(path string) int {
-	n := 0
-	for _, c := range path {
-		if c == filepath.Separator {
-			n++
-		}
-	}
-	return n
-}
-
-func hasBuildAncestor(path, root string, names []string) bool {
-	cur := filepath.Dir(path)
-	for {
-		if cur == root || !isUnder(cur, root) {
-			return false
-		}
-		if contains(names, filepath.Base(cur)) {
-			return true
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return false
-		}
-		cur = parent
-	}
-}
-
-func isUnder(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !startsWithDotDot(rel)
-}
-
-func startsWithDotDot(rel string) bool {
-	return len(rel) >= 2 && rel[0] == '.' && rel[1] == '.'
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 func PrintItems(o *output.Out, items []config.Item) {

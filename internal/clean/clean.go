@@ -20,6 +20,7 @@ type Report struct {
 	Actual     *uint64
 	Errors     []string
 	LocalTrash [][2]string
+	Done       []config.Item
 }
 
 func Execute(cfg config.Config, items []config.Item, apply bool, o *output.Out) Report {
@@ -97,6 +98,7 @@ func run(cfg config.Config, items []config.Item, apply, footer bool, o *output.O
 			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", p, err))
 			continue
 		}
+		rep.Done = append(rep.Done, item)
 		if localTrash != "" {
 			rep.LocalTrash = append(rep.LocalTrash, [2]string{p, localTrash})
 		}

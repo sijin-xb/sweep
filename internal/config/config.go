@@ -78,6 +78,9 @@ func Default() Config {
 				".pytest_cache",
 				".mypy_cache",
 				".gradle",
+				".cxx",
+				".kotlin",
+				".dart_tool",
 			},
 			OldVersions: []string{
 				"~/.gradle/wrapper/dists",

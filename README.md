@@ -55,6 +55,15 @@ sweep clean --category language-cache --apply
 |---|---|
 | `--category NAME` | 只清理指定类别 |
 | `--apply` | 实际执行；不加只预览 |
+| `--all` | 清空全部 pacman 包缓存（等价 `pacman -Scc`，`paccache -rk0`）；默认只清旧包（`-Sc` 语义） |
+
+系统项已并入默认 `clean`，无需额外开关：
+
+```sh
+sudo sweep clean --apply            # 家目录缓存 + 旧包缓存 + coredump + journal
+sudo sweep clean --all --apply      # 再把包缓存清空（-Scc）
+sweep clean --category system-package-cache   # 只清包缓存
+```
 
 | 类别 | 内容 | 处理 |
 |---|---|---|
@@ -64,6 +73,9 @@ sweep clean --category language-cache --apply
 | `build-artifacts` | 项目构建产物 | 通过 Git 检查后直接删除 |
 | `old-versions` | 旧版本安装包 | 只提示，不删除 |
 | `trash` | 回收站中未释放的文件 | 只显示 |
+| `system-package-cache` | `/var/cache/pacman/pkg` | 经 `paccache` 清理，需要 root |
+| `system-maintenance` | `/var/lib/systemd/coredump`、journal 超 100M | 需要 root |
+| `aur-build-cache` | `~/.cache/paru/clone`、`~/.cache/yay` 中未安装的包 | 直接删除 |
 
 配置 `trash = false` 时缓存也直接删除。`--apply` 会处理扫描结果中所有可自动处理项，不再逐项询问。
 
@@ -83,7 +95,7 @@ sweep dev ~/dev --older-than 90d --apply
 | `--max-depth N` | 最大深度，默认 `8` |
 | `--apply` | 直接删除，不进回收站 |
 
-删除前检查所在 Git 仓库：有未提交改动、未推送提交，或无法确认 upstream 时跳过。
+删除前检查所在 Git 仓库：有未提交改动、未推送提交，或无法确认 upstream 时跳过；但被 `.gitignore` 忽略的构建产物（`git check-ignore` 命中）不受工作区脏影响，直接放行。
 
 ### `sweep dupes [ROOT]`
 
@@ -99,6 +111,7 @@ sweep dupes ~/dev --min-size 10 --apply --keep newest
 | `--min-size N` | 最小文件大小（MB），默认 `10` |
 | `--keep RULE` | `oldest` / `newest` / `shortest-path`，`--apply` 时必填 |
 | `--apply` | 把未保留的副本移入回收站 |
+| `--json` | 输出 JSON 数组，字段 `hash`/`size`/`files`/`keep`（只读） |
 
 `dupes` 不读取 `whitelist` / `extra_protected`，也不做 Git 检查，只应用内置保护规则。
 
@@ -110,6 +123,12 @@ sweep undo --apply
 ```
 
 只恢复本地回收目录（`~/.local/share/sweep/trash`）中有 manifest 记录的移动，按倒序处理，原路径已存在则跳过。进入 `gio trash` 的文件需用桌面环境恢复。
+
+### 系统维护（默认 `clean` / `scan` 一并处理）
+
+- `/var/lib/systemd/coredump` 中的 `core.*` 文件（`find -delete`，需要 sudo）
+- journal 超过 100M 时执行 `journalctl --vacuum-size=100M`
+- `.pacnew` / `.pacsave` 只提示数量，不自动合并（用 `sudo pacdiff`）
 
 ## 配置
 
